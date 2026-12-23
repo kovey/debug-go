@@ -21,7 +21,7 @@ func Panic(err any) bool {
 		return false
 	}
 
-	logs := []string{fmt.Sprintf("panic error[%s]", err)}
+	logs := []string{fmt.Sprintf("panic error[%v]", err)}
 	for i := 3; ; i++ {
 		_, file, line, ok := runtime.Caller(i)
 		if !ok {
@@ -30,6 +30,6 @@ func Panic(err any) bool {
 		logs = append(logs, fmt.Sprintf("%s(%d)", file, line))
 	}
 
-	debug.Erro(strings.Join(logs, "\r\n"))
+	debug.Erro("%s", strings.Join(logs, "\r\n"))
 	return true
 }

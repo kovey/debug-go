@@ -39,45 +39,73 @@ func (l *Log) _info(content string) string {
 	return content
 }
 
-func (l *Log) _echo(format string, level DebugType, args []any, color func(string) string) {
-	if fileLineSwitch == File_Line_Show {
-		_, file, line, _ := runtime.Caller(l.caller)
-		switch formatType {
-		case Format_Normal:
-			if l.traceId == "" {
-				str := fmt.Sprintf(echoFormatFileLine, now.DateTime(), level, file, line, fmt.Sprintf(format, args...))
-				writer.Write([]byte(color(str)))
-				return
-			}
-			str := fmt.Sprintf(echoFormatFileLineTrace, now.DateTime(), level, l.traceId, l.spanId, file, line, fmt.Sprintf(format, args...))
-			writer.Write([]byte(color(str)))
-		case Format_Json:
-			Json(_json{Level: level, LogMsg: fmt.Sprintf(format, args...), File: file, Line: fmt.Sprintf("%d", line), Time: now.DateTime(), TraceId: l.traceId, SpanId: l.spanId})
-		}
+func (l *Log) _echo(format string, level DebugType, args []any, colorFn func(string) string) {
+	msg := fmt.Sprintf(format, args...)
+	var file string
+	var line int
+	if fileLineIsShow() {
+		_, file, line, _ = runtime.Caller(l.caller)
+	}
+	if FormatIsJson() {
+		l.echoJson(level, msg, file, line)
 		return
 	}
-	switch formatType {
-	case Format_Normal:
-		if l.traceId == "" {
-			str := fmt.Sprintf(echoFormat, now.DateTime(), level, fmt.Sprintf(format, args...))
-			writer.Write([]byte(color(str)))
-			return
-		}
-		str := fmt.Sprintf(echoFormatTrace, now.DateTime(), level, l.traceId, l.spanId, fmt.Sprintf(format, args...))
-		writer.Write([]byte(color(str)))
-	case Format_Json:
-		Json(_json{Level: level, LogMsg: fmt.Sprintf(format, args...), Time: now.DateTime(), TraceId: l.traceId, SpanId: l.spanId})
+	l.echoNormal(level, msg, colorFn, file, line)
+}
+
+func (l *Log) echoJson(level DebugType, msg, file string, line int) {
+	entry := _json{
+		Level:   level,
+		LogMsg:  msg,
+		TraceId: l.traceId,
+		SpanId:  l.spanId,
+		Time:    now.DateTime(),
 	}
+	if file != "" {
+		entry.File = file
+		entry.Line = fmt.Sprintf("%d", line)
+	}
+	l.Json(entry)
+}
+
+func (l *Log) echoNormal(level DebugType, msg string, colorFn func(string) string, file string, line int) {
+	if file != "" {
+		l.writeWithFileLine(level, msg, colorFn, file, line)
+		return
+	}
+	l.writePlain(level, msg, colorFn)
+}
+
+func (l *Log) writeWithFileLine(level DebugType, msg string, colorFn func(string) string, file string, line int) {
+	var str string
+	if l.traceId == "" {
+		str = fmt.Sprintf(echoFormatFileLine, now.DateTime(), level, file, line, msg)
+	} else {
+		str = fmt.Sprintf(echoFormatFileLineTrace, now.DateTime(), level, l.traceId, l.spanId, file, line, msg)
+	}
+	writeLog([]byte(colorFn(str)))
+}
+
+func (l *Log) writePlain(level DebugType, msg string, colorFn func(string) string) {
+	var str string
+	if l.traceId == "" {
+		str = fmt.Sprintf(echoFormat, now.DateTime(), level, msg)
+	} else {
+		str = fmt.Sprintf(echoFormatTrace, now.DateTime(), level, l.traceId, l.spanId, msg)
+	}
+	writeLog([]byte(colorFn(str)))
 }
 
 func (l *Log) WithTraceId(traceId string) *Log {
-	l.traceId = traceId
-	return l
+	cp := *l
+	cp.traceId = traceId
+	return &cp
 }
 
 func (l *Log) WithSpanId(spanId string) *Log {
-	l.spanId = spanId
-	return l
+	cp := *l
+	cp.spanId = spanId
+	return &cp
 }
 
 func (l *Log) Info(format string, args ...any) {
@@ -106,6 +134,6 @@ func (l *Log) Json(data any) {
 		fmt.Fprintf(os.Stderr, "[%s][erro] json marshal failure: %s\r\n", now.DateTime(), err)
 		return
 	}
-	writer.Write(buff)
-	writer.Write([]byte("\r\n"))
+	buff = append(buff, '\r', '\n')
+	writeLog(buff)
 }

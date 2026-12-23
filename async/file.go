@@ -38,8 +38,12 @@ func (f *file) openLocked(path string) error {
 		return err
 	}
 
+	old := f.f
 	f.f = fi
 	f.path = path
+	if old != nil {
+		_ = old.Close()
+	}
 	return nil
 }
 

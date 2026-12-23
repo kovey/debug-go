@@ -81,8 +81,8 @@ func TestCyan(t *testing.T) {
 func TestFormatStructure(t *testing.T) {
 	// The format is: <color_code><content><reset_code>
 	tests := []struct {
-		name     string
-		fn       func(string) string
+		name      string
+		fn        func(string) string
 		colorCode string
 	}{
 		{"Green", Green, "\033[32m"},

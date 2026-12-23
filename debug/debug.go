@@ -1,8 +1,13 @@
 package debug
 
 import (
+	"fmt"
 	"io"
 	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/kovey/debug-go/util/now"
 )
 
 type DebugType string
@@ -23,60 +28,13 @@ type _json struct {
 	Time    string    `json:"time"`
 }
 
+type writerBox struct {
+	w io.Writer
+}
+
 const (
 	Format_Normal FormatType = 1
 	Format_Json   FormatType = 2
-)
-
-var level DebugValue = val_info
-var writer io.Writer = os.Stdout
-var formatType FormatType = Format_Normal
-var log = &Log{caller: 4}
-
-func SetWriter(w io.Writer) {
-	writer = w
-}
-
-func UseJsonFormat() {
-	formatType = Format_Json
-}
-
-func FormatIsJson() bool {
-	return formatType == Format_Json
-}
-
-func (d DebugLevels) CanShow(t DebugType) bool {
-	if l, ok := d[t]; ok {
-		return l >= level
-	}
-
-	return false
-}
-
-func (d DebugLevels) Get(t DebugType) DebugValue {
-	if val, ok := d[t]; ok {
-		return val
-	}
-
-	return val_none
-}
-
-const (
-	val_info DebugValue = 1
-	val_dbug DebugValue = 2
-	val_warn DebugValue = 3
-	val_erro DebugValue = 4
-	val_test DebugValue = 5
-	val_none DebugValue = 6
-)
-
-const (
-	Debug_Info DebugType = "info"
-	Debug_Dbug DebugType = "dbug"
-	Debug_Warn DebugType = "warn"
-	Debug_Erro DebugType = "erro"
-	Debug_Test DebugType = "test"
-	Debug_None DebugType = "none"
 )
 
 const (
@@ -86,46 +44,48 @@ const (
 	echoFormatFileLineTrace = "[%s][%s][%s][%s] %s(%d): %s\r\n"
 )
 
-const (
-	caller = 3
+var (
+	formatType atomic.Uint32
+	writer     atomic.Value
+	writeMu    sync.Mutex
 )
 
-var maps = DebugLevels{
-	Debug_Info: val_info,
-	Debug_Dbug: val_dbug,
-	Debug_Warn: val_warn,
-	Debug_Erro: val_erro,
-	Debug_Test: val_test,
+func init() {
+	formatType.Store(uint32(Format_Normal))
+	writer.Store(writerBox{w: os.Stdout})
 }
 
-func SetLevel(t DebugType) {
-	level = maps.Get(t)
+func SetWriter(w io.Writer) {
+	if w == nil {
+		w = os.Stdout
+	}
+	writer.Store(writerBox{w: w})
 }
 
-func Info(format string, args ...any) {
-	log.Info(format, args...)
+func currentWriter() io.Writer {
+	box, ok := writer.Load().(writerBox)
+	if !ok || box.w == nil {
+		return os.Stdout
+	}
+	return box.w
 }
 
-func Erro(format string, args ...any) {
-	log.Erro(format, args...)
+func UseJsonFormat() {
+	formatType.Store(uint32(Format_Json))
 }
 
-func Warn(format string, args ...any) {
-	log.Warn(format, args...)
+func FormatIsJson() bool {
+	return FormatType(formatType.Load()) == Format_Json
 }
 
-func Dbug(format string, args ...any) {
-	log.Dbug(format, args...)
+func setFormat(f FormatType) {
+	formatType.Store(uint32(f))
 }
 
-func Test(format string, args ...any) {
-	log.Test(format, args...)
-}
-
-func Json(data any) {
-	log.Json(data)
-}
-
-func LogWith(traceId, spandId string) *Log {
-	return &Log{traceId: traceId, spanId: spandId, caller: caller}
+func writeLog(p []byte) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if _, err := currentWriter().Write(p); err != nil {
+		fmt.Fprintf(os.Stderr, "[%s][erro] write log failure: %s\r\n", now.DateTime(), err)
+	}
 }

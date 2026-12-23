@@ -3,6 +3,8 @@ package util
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -39,10 +41,9 @@ func TestIsFileDirectory(t *testing.T) {
 	}
 	defer os.Remove(tmpDir)
 
-	// A directory exists on the filesystem, so os.Stat succeeds (err == nil)
-	// and IsFile returns true. This documents the current behavior.
-	if !IsFile(tmpDir) {
-		t.Errorf("IsFile(%q) = false, want true for directory (os.Stat succeeds)", tmpDir)
+	// IsFile only reports regular files, so a directory must return false.
+	if IsFile(tmpDir) {
+		t.Errorf("IsFile(%q) = true, want false for directory", tmpDir)
 	}
 }
 
@@ -99,5 +100,64 @@ func TestUnitRelationships(t *testing.T) {
 	}
 	if Unit_Day != 24*Unit_Hour {
 		t.Errorf("Unit_Day should equal 24 * Unit_Hour")
+	}
+}
+
+func TestRunDirSlash(t *testing.T) {
+	dir := RunDir()
+	if strings.Contains(dir, "\\") {
+		t.Errorf("RunDir() = %q, should use / separators", dir)
+	}
+}
+
+func TestRunDirMatchesExecutable(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skipf("os.Executable() unavailable: %v", err)
+	}
+	want, err := filepath.Abs(filepath.Dir(exe))
+	if err != nil {
+		t.Fatalf("filepath.Abs() error: %v", err)
+	}
+	if got := RunDir(); got != filepath.ToSlash(want) {
+		t.Errorf("RunDir() = %q, want %q", got, filepath.ToSlash(want))
+	}
+}
+
+func TestCurrentDirPointsToUtilSource(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller() failed")
+	}
+	want, err := filepath.Abs(filepath.Dir(file))
+	if err != nil {
+		t.Fatalf("filepath.Abs() error: %v", err)
+	}
+	if got := CurrentDir(); got != want {
+		t.Errorf("CurrentDir() = %q, want %q", got, want)
+	}
+}
+
+func TestIsFileBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "regular.txt")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatalf("os.WriteFile() error: %v", err)
+	}
+	if !IsFile(file) {
+		t.Errorf("IsFile(%q) = false, want true", file)
+	}
+	if IsFile(dir) {
+		t.Errorf("IsFile(%q) = true, want false for directory", dir)
+	}
+	if IsFile(filepath.Join(dir, "missing.txt")) {
+		t.Errorf("IsFile() = true, want false for missing path")
+	}
+
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(file, link); err == nil {
+		if !IsFile(link) {
+			t.Errorf("IsFile(%q) = false, want true for symlink to regular file", link)
+		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 const (
@@ -16,20 +15,37 @@ const (
 )
 
 func RunDir() string {
-	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
+	exe, err := os.Executable()
+	if err != nil {
+		exe = os.Args[0]
+	}
+
+	dir, err := filepath.Abs(filepath.Dir(exe))
 	if err != nil {
 		panic("get run path error")
 	}
 
-	return strings.Replace(dir, "\\", "/", -1)
+	return filepath.ToSlash(dir)
 }
 
 func IsFile(file string) bool {
-	_, err := os.Stat(file)
-	return err == nil
+	info, err := os.Stat(file)
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular()
 }
 
 func CurrentDir() string {
-	_, file, _, _ := runtime.Caller(1)
-	return filepath.Dir(file)
+	_, file, _, ok := runtime.Caller(1)
+	if !ok || file == "" {
+		return ""
+	}
+
+	dir := filepath.Dir(file)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	return abs
 }

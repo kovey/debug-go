@@ -1,0 +1,14 @@
+# Runtime ledgers written by the engineering suite
+.dsh/engineering-suite/missions/
+.dsh/engineering-suite/audit/
+.dsh/engineering-suite/state/
+.dsh/engineering-suite/specs/
+.dsh/engineering-suite/interaction/
+.dsh/memory/
+
+# Coverage reports
+coverage/*.out
+coverage/*.html
+
+# Go test binaries
+*.test

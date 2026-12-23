@@ -1,8 +1,22 @@
 package run
 
 import (
+	"bytes"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/kovey/debug-go/debug"
 )
+
+func captureDebugOutput(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	debug.SetWriter(&buf)
+	defer debug.SetWriter(os.Stdout)
+	fn()
+	return buf.String()
+}
 
 func TestRunCoNormal(t *testing.T) {
 	executed := false
@@ -108,5 +122,57 @@ func TestPanicStacktrace(t *testing.T) {
 
 	if outerResult != true {
 		t.Errorf("Panic(recover()) from nested panic = %v, want true", outerResult)
+	}
+}
+
+func TestRunCoPanicMessagePreserved(t *testing.T) {
+	out := captureDebugOutput(t, func() {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("RunCo panic propagated: %v", r)
+				}
+			}()
+			RunCo(func() { panic("100% %s done") })
+		}()
+	})
+
+	if !strings.Contains(out, "panic error[100% %s done]") {
+		t.Errorf("output = %q, want literal 100%% %%s done", out)
+	}
+	if strings.Contains(out, "%!s") || strings.Contains(out, "(MISSING)") {
+		t.Errorf("output = %q, format verbs were interpreted", out)
+	}
+	if !strings.Contains(out, "run_test.go") {
+		t.Errorf("output = %q, want stack trace containing run_test.go", out)
+	}
+}
+
+func TestPanicArbitraryValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{name: "int", value: 42, want: "panic error[42]"},
+		{name: "struct", value: struct{ Msg string }{Msg: "boom"}, want: "boom"},
+		{name: "percent string", value: "100% %s done", want: "panic error[100% %s done]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got bool
+			out := captureDebugOutput(t, func() {
+				got = Panic(tc.value)
+			})
+			if !got {
+				t.Errorf("Panic(%v) = false, want true", tc.value)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output = %q, want %q", out, tc.want)
+			}
+			if strings.Contains(out, "%!") || strings.Contains(out, "(MISSING)") {
+				t.Errorf("output = %q, contains format error marker", out)
+			}
+		})
 	}
 }

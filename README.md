@@ -133,6 +133,10 @@ logger := debug.LogWith("trace-abc123", "")
 logger.WithSpanId("span-xyz789").Info("message")
 ```
 
+`WithTraceId` and `WithSpanId` return a new `*Log` copy and never mutate the
+original logger, so a base logger can be shared safely while derived loggers
+are chained per request.
+
 ## JSON Output for Arbitrary Data
 
 Log structured data directly as JSON:
@@ -155,6 +159,11 @@ f, _ := os.Create("/var/log/app.log")
 debug.SetWriter(f)
 debug.Info("logging to file")
 ```
+
+`SetWriter` is safe to call concurrently with logging; passing `nil` restores the
+default `os.Stdout` writer instead of panicking. All configuration (level, writer,
+format, file/line) is concurrency-safe, and every log entry is serialized through
+a single `Writer.Write` call so concurrent output lines never interleave.
 
 ## Asynchronous File Logging
 
@@ -200,6 +209,20 @@ Log files are named by date and automatically roll over at midnight:
 /var/log/app/2024-01-16.log
 /var/log/app/2024-01-17.log
 ```
+
+`Start` validates that `logDir` is non-empty and `length > 0`, and returns an
+error (without touching the global writer or leaking a ticker) when validation or
+file creation fails. Calling `Start` while a logger is already running returns an
+error and leaves the running instance untouched; after `Close` you may `Start`
+again.
+
+`Close` is idempotent and concurrency-safe: it waits for `Listen` to exit, drains
+every buffered entry to disk, then closes the file. Once closed, `Write` returns
+`log is closed`, `Listen` returns immediately, and no further writes or file
+reopens happen. Daily rotation opens the new file before closing the old one, so a
+rotation failure keeps the current file usable and reports the error on stderr.
+`Write` copies the input slice before enqueueing, honoring the `io.Writer`
+contract.
 
 ## Panic Recovery
 
@@ -269,6 +292,14 @@ defer func() {
 |----------|-------------|
 | `RunCo(f func())` | Execute `f` and recover from panics, logging the stack trace |
 | `Panic(err any) bool` | Log and recover from a panic value; returns true if a panic occurred |
+
+### `util` package
+
+| Function | Description |
+|----------|-------------|
+| `IsFile(path string) bool` | Reports whether `path` exists and is a regular file (directories and missing paths return false) |
+| `RunDir() string` | Absolute directory of the running executable, normalized with `/` separators |
+| `CurrentDir() string` | Absolute directory of the calling source file |
 
 ## License
 

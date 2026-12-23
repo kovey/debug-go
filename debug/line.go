@@ -1,5 +1,7 @@
 package debug
 
+import "sync/atomic"
+
 type FileLine int
 
 const (
@@ -7,8 +9,12 @@ const (
 	File_Line_Show FileLine = 1
 )
 
-var fileLineSwitch FileLine = File_Line_Off
+var fileLineSwitch atomic.Int32
 
 func SetFileLine(fl FileLine) {
-	fileLineSwitch = fl
+	fileLineSwitch.Store(int32(fl))
+}
+
+func fileLineIsShow() bool {
+	return FileLine(fileLineSwitch.Load()) == File_Line_Show
 }

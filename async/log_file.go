@@ -4,33 +4,45 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/kovey/debug-go/debug"
+	"github.com/kovey/debug-go/util/now"
 )
 
 type logFile struct {
-	logDir string
-	data   chan []byte
-	date   string
-	ticker *time.Ticker
-	file   *file
-	mu     sync.RWMutex
-	closed bool
+	logDir    string
+	length    int
+	data      chan []byte
+	date      string
+	ticker    *time.Ticker
+	file      *file
+	mu        sync.RWMutex
+	closed    bool
+	closeDone chan struct{}
+	wg        sync.WaitGroup
 }
 
 func newLogFile(logDir string, length int) *logFile {
+	size := length
+	if size < 0 {
+		size = 0
+	}
 	return &logFile{
-		logDir: logDir,
-		data:   make(chan []byte, length),
-		date:   time.Now().Format(time.DateOnly),
-		ticker: time.NewTicker(1 * time.Second),
-		file:   &file{},
+		logDir:    logDir,
+		length:    length,
+		data:      make(chan []byte, size),
+		date:      time.Now().Format(time.DateOnly),
+		file:      &file{},
+		closeDone: make(chan struct{}),
 	}
 }
 
 func (l *logFile) Write(p []byte) (n int, err error) {
+	buf := make([]byte, len(p))
+	copy(buf, p)
+
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if l.closed {
@@ -38,11 +50,17 @@ func (l *logFile) Write(p []byte) (n int, err error) {
 	}
 
 	select {
-	case l.data <- p:
+	case l.data <- buf:
 		return len(p), nil
 	default:
 		return 0, fmt.Errorf("log is full")
 	}
+}
+
+func (l *logFile) currentDate() string {
+	l.file.mu.Lock()
+	defer l.file.mu.Unlock()
+	return l.date
 }
 
 func (l *logFile) reopen(date string) {
@@ -50,13 +68,8 @@ func (l *logFile) reopen(date string) {
 	defer l.file.mu.Unlock()
 
 	newPath := fmt.Sprintf("%s/%s.log", l.logDir, date)
-
-	if err := l.file.closeLocked(); err != nil {
-		debug.Erro("close old log file[%s/%s.log] failure: %s", l.logDir, l.date, err)
-	}
-
 	if err := l.file.openLocked(newPath); err != nil {
-		debug.Erro("open new log file[%s] failure: %s", newPath, err)
+		fmt.Fprintf(os.Stderr, "[%s][erro] open new log file[%s] failure: %s\r\n", now.DateTime(), newPath, err)
 		return
 	}
 
@@ -64,6 +77,13 @@ func (l *logFile) reopen(date string) {
 }
 
 func (l *logFile) Start() error {
+	if strings.TrimSpace(l.logDir) == "" {
+		return fmt.Errorf("logDir is empty")
+	}
+	if l.length <= 0 {
+		return fmt.Errorf("log length[%d] must be positive", l.length)
+	}
+
 	stat, err := os.Stat(l.logDir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -74,7 +94,6 @@ func (l *logFile) Start() error {
 			return err
 		}
 
-		// Re-stat after directory creation to get valid stat info
 		stat, err = os.Stat(l.logDir)
 		if err != nil {
 			return err
@@ -85,28 +104,52 @@ func (l *logFile) Start() error {
 		return fmt.Errorf("logDir[%s] is file", l.logDir)
 	}
 
-	return l.file.openLocked(fmt.Sprintf("%s/%s.log", l.logDir, l.date))
+	if err := l.file.open(fmt.Sprintf("%s/%s.log", l.logDir, l.date)); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	l.ticker = time.NewTicker(time.Second)
+	l.mu.Unlock()
+	return nil
 }
 
 func (l *logFile) Listen(ctx context.Context) {
-	defer l.ticker.Stop()
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	l.wg.Add(1)
+	ticker := l.ticker
+	l.mu.Unlock()
+	defer l.wg.Done()
+
+	var tick <-chan time.Time
+	if ticker != nil {
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-l.ticker.C:
-			date := now.Format(time.DateOnly)
-			if date != l.date {
+		case current, ok := <-tick:
+			if !ok {
+				tick = nil
+				continue
+			}
+			date := current.Format(time.DateOnly)
+			if date != l.currentDate() {
 				l.reopen(date)
 			}
 		case logData, ok := <-l.data:
 			if !ok {
 				return
 			}
-
 			if err := l.file.write(logData); err != nil {
-				fmt.Println(err.Error())
+				fmt.Fprintf(os.Stderr, "[%s][erro] write log file failure: %s\r\n", now.DateTime(), err)
 			}
 		}
 	}
@@ -115,25 +158,36 @@ func (l *logFile) Listen(ctx context.Context) {
 func (l *logFile) Close() {
 	l.mu.Lock()
 	if l.closed {
+		done := l.closeDone
 		l.mu.Unlock()
+		if done != nil {
+			<-done
+		}
 		return
 	}
 	l.closed = true
+	ticker := l.ticker
+	close(l.data)
 	l.mu.Unlock()
 
-	// Signal Listen to stop by closing the channel.
-	close(l.data)
+	if ticker != nil {
+		ticker.Stop()
+	}
+	l.wg.Wait()
+	l.drain()
+	l.file.close()
+	if l.closeDone != nil {
+		close(l.closeDone)
+	}
+}
 
-	// Drain any remaining buffered data. The file mutex protects
-	// against concurrent writes if Listen is still processing a
-	// message it received before the channel closed.
+func (l *logFile) drain() {
 	l.file.mu.Lock()
 	defer l.file.mu.Unlock()
-	defer l.file.closeLocked()
 
 	for logData := range l.data {
 		if err := l.file.writeLocked(logData); err != nil {
-			fmt.Println(err.Error())
+			fmt.Fprintf(os.Stderr, "[%s][erro] write log file failure: %s\r\n", now.DateTime(), err)
 		}
 	}
 }
